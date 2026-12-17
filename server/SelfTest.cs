@@ -79,9 +79,9 @@ internal static class SelfTest
                 await bridge.Call("boom", new JsonObject(), TimeSpan.FromSeconds(5));
                 Check(false, "AE errors surface");
             }
-            catch (AeException e)
+            catch (HostException e)
             {
-                Check(e.Message.Contains("kaboom"), "AE errors surface");
+                Check(e.Message.Contains("kaboom") && e.Message.StartsWith("After Effects"), "AE errors surface");
             }
             var calls = Enumerable.Range(0, 20).Select(i => bridge.Call("status", new JsonObject { ["i"] = i }, TimeSpan.FromSeconds(10))).ToList();
             var results = await Task.WhenAll(calls);
@@ -91,14 +91,51 @@ internal static class SelfTest
             Bridge.TryDelete(Path.Combine(bridge.Spool, "heartbeat.json"));
         }
 
-        var tools = new Tools(bridge, new Style(root));
+        // Premiere uses the same protocol from its own spool folder.
+        var pr = new Bridge(fakeRoot, premiere: true);
+        Check(pr.Spool == Path.Combine(fakeRoot, ".spool", "pr"), "Premiere spool is .spool/pr");
+        Bridge.TryDelete(Path.Combine(pr.Spool, "heartbeat.json"));
+        try
+        {
+            await pr.Call("status", new JsonObject(), TimeSpan.FromSeconds(2));
+            Check(false, "offline Premiere bridge is reported");
+        }
+        catch (BridgeException e)
+        {
+            Check(e.Message.Contains("Premiere Pro") && e.Message.Contains("Extensions"), "offline Premiere bridge is reported");
+        }
+        using (var cts = new CancellationTokenSource())
+        {
+            var fake = Task.Run(() => FakeAe(pr.Spool, cts.Token));
+            await Task.Delay(300);
+            var r = await pr.Call("timeline", new JsonObject { ["sequence"] = "剪輯 1" }, TimeSpan.FromSeconds(5));
+            Check(r?["echo"]?["sequence"]?.GetValue<string>() == "剪輯 1", "Premiere round trip");
+            try
+            {
+                await pr.Call("boom", new JsonObject(), TimeSpan.FromSeconds(5));
+                Check(false, "Premiere errors surface");
+            }
+            catch (HostException e)
+            {
+                Check(e.Message.StartsWith("Premiere Pro error"), "Premiere errors surface");
+            }
+            cts.Cancel();
+            await fake;
+            Bridge.TryDelete(Path.Combine(pr.Spool, "heartbeat.json"));
+        }
+
+        var tools = new Tools(bridge, new Style(root), pr);
         var list = tools.List();
-        Check(list.Count == 28, $"{list.Count} tools registered");
+        var aeCount = list.Count(x => x!["name"]!.GetValue<string>().StartsWith("ae_"));
+        var prCount = list.Count(x => x!["name"]!.GetValue<string>().StartsWith("pr_"));
+        Check(aeCount == 28 && prCount == 18, $"{aeCount} AE + {prCount} Premiere tools registered");
         Check(list.All(x => x!["inputSchema"]?["type"]?.GetValue<string>() == "object"), "every tool has an object schema");
         var style = await tools.Call(new JsonObject { ["name"] = "ae_style_guide", ["arguments"] = new JsonObject() });
         Check(style["isError"] == null && style.ToJsonString().Contains("palette"), "style guide loads");
         var offline = await tools.Call(new JsonObject { ["name"] = "ae_add_layer", ["arguments"] = new JsonObject { ["kind"] = "text" } });
         Check(offline["isError"]?.GetValue<bool>() == true, "tool calls fail cleanly while AE is offline");
+        var prOffline = await tools.Call(new JsonObject { ["name"] = "pr_timeline", ["arguments"] = new JsonObject() });
+        Check(prOffline["isError"]?.GetValue<bool>() == true, "pr_ calls fail cleanly while Premiere is offline");
 
         Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
         Console.WriteLine($"Images: {outDir}");

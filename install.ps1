@@ -1,17 +1,21 @@
 <#
 .SYNOPSIS
-  Sets up claude-ae: builds the MCP server and installs the Claude Bridge panel into After Effects.
+  Sets up claude-ae: builds the MCP server and installs the Claude Bridge panels into After Effects and Premiere Pro.
 
 .DESCRIPTION
   1. Builds server\ into server\dist\claude-ae.exe (needs the .NET 8 SDK).
   2. Writes a small loader "Claude Bridge.jsx" into every After Effects "ScriptUI Panels"
      folder. The loader runs ae\ClaudeBridge.jsx from this folder, so later edits need no reinstall.
      Writing under Program Files needs admin; the script asks for elevation for that step only.
-  3. With -RegisterMcp, registers the server with Claude Code (user scope) if `claude` is on PATH.
+  3. Links pr\ into the user's CEP extensions folder as the Premiere Pro panel (a junction, so
+     later edits need no reinstall) and turns on CEP's PlayerDebugMode, which Premiere needs to
+     load an unsigned panel.
+  4. With -RegisterMcp, registers the server with Claude Code (user scope) if `claude` is on PATH.
 #>
 param(
     [switch]$SkipBuild,
     [switch]$SkipPanel,
+    [switch]$SkipPremiere,
     [switch]$RegisterMcp,
     [string]$PanelsDir
 )
@@ -66,6 +70,26 @@ if (-not $SkipPanel) {
         Write-Host 'In After Effects:'
         Write-Host '  1. Edit > Preferences > Scripting & Expressions > tick "Allow Scripts to Write Files and Access Network"'
         Write-Host '  2. Window > Claude Bridge.jsx  (dock it anywhere; it should say Running)'
+    }
+}
+
+if (-not $SkipPremiere) {
+    if (-not (Get-ChildItem 'C:\Program Files\Adobe' -Directory -Filter 'Adobe Premiere Pro*' -ErrorAction SilentlyContinue)) {
+        Write-Warning 'No Premiere Pro install found under C:\Program Files\Adobe; skipping the Premiere panel.'
+    } else {
+        # CSXS.11 is CEP 11 (Premiere 2022-2024), CSXS.12 is CEP 12 (Premiere 2025).
+        foreach ($v in 11, 12) {
+            $key = "HKCU:\Software\Adobe\CSXS.$v"
+            if (-not (Test-Path $key)) { New-Item -Path $key | Out-Null }
+            Set-ItemProperty -Path $key -Name PlayerDebugMode -Value '1'
+        }
+        $ext = Join-Path $env:APPDATA 'Adobe\CEP\extensions\claude-bridge'
+        New-Item -ItemType Directory -Force -Path (Split-Path $ext) | Out-Null
+        if (Test-Path $ext) { (Get-Item $ext).Delete() } # a junction from an earlier install
+        New-Item -ItemType Junction -Path $ext -Target (Join-Path $root 'pr') | Out-Null
+        Write-Host "Premiere panel linked: $ext -> $(Join-Path $root 'pr')"
+        Write-Host ''
+        Write-Host 'In Premiere Pro: restart it, then Window > Extensions > Claude Bridge (it should say Running).'
     }
 }
 

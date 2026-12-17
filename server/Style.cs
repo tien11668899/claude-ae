@@ -38,5 +38,13 @@ internal static class Instructions
         - Text must stay still and readable long enough: about 0.3 s per word plus 1 s.
         - Every element that comes in should have an intentional exit or a cut; avoid everything fading out at once.
         - Prefer effect matchNames (locale-independent). If a property path fails, use ae_layer_props to find the right path.
+
+        Premiere Pro (pr_* tools) works through its own Claude Bridge panel (Window > Extensions > Claude Bridge); start with
+        pr_status. Use After Effects for designed motion graphics and Premiere for editing: assembling shots, cutting to music,
+        titles over picture, exporting. Times are timeline seconds, tracks are V1, V2, ... and A1, A2, ..., and clips are 1-based
+        per track in time order (pr_timeline lists them). Premiere has no scripted undo: the last saved project is backed up before
+        the first change of a session, and pr_save at milestones. Look with pr_contact_sheet and pr_render_frame before moving on.
+        Effect, transition and parameter names follow Premiere's UI language: list them (pr_effect list=..., pr_timeline
+        components=true) instead of guessing; Motion and Opacity params also take English names in every language.
         """;
 }

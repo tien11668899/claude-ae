@@ -1355,8 +1355,9 @@
         // The status can lag right after render() returns (it read USER_STOPPED once for a complete render).
         for (i = 0; i < 20 && item.status !== RQItemStatus.DONE; i++) $.sleep(250);
         var st = item.status;
-        var status = st === RQItemStatus.DONE ? "done" : st === RQItemStatus.ERR_STOPPED ? "failed" :
-            st === RQItemStatus.USER_STOPPED ? "stopped by user" : String(st);
+        // Parenthesized: ExtendScript groups an unbracketed `a ? b : c ? d : e` from the left.
+        var status = st === RQItemStatus.DONE ? "done" : (st === RQItemStatus.ERR_STOPPED ? "failed" :
+            (st === RQItemStatus.USER_STOPPED ? "stopped by user" : String(st)));
         var out = new File(om.file.fsName);
         // While a script is still running, AE often reports USER_STOPPED for a finished render
         // (the queue only updates once AE is idle), so a written file is the better signal.

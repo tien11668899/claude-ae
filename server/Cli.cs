@@ -23,7 +23,7 @@ internal static class Cli
         if (string.IsNullOrWhiteSpace(json)) json = "{}";
 
         var bridge = new Bridge(root);
-        var tools = new Tools(bridge, new Style(root)) { Backups = false };
+        var tools = new Tools(bridge, new Style(root), new Bridge(root, premiere: true)) { Backups = false };
         var result = await tools.Call(new JsonObject { ["name"] = args[0], ["arguments"] = JsonNode.Parse(json) });
 
         var outDir = Path.Combine(bridge.Spool, "cli");

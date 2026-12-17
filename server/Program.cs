@@ -20,8 +20,10 @@ internal static class Program
         if (args.Length > 0 && args[0] == "--call") return await Cli.Call(root, args[1..]);
 
         var bridge = new Bridge(root);
+        var premiere = new Bridge(root, premiere: true);
         bridge.CleanStale();
-        var tools = new Tools(bridge, new Style(root));
+        premiere.CleanStale();
+        var tools = new Tools(bridge, new Style(root), premiere);
 
         _stdout = Console.OpenStandardOutput();
         using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));

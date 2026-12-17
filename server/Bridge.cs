@@ -6,21 +6,28 @@ namespace ClaudeAE;
 
 internal sealed class BridgeException(string message) : Exception(message);
 
-internal sealed class AeException(string op, string message) : Exception($"After Effects error in `{op}`: {message}");
+internal sealed class HostException(string host, string op, string message) : Exception($"{host} error in `{op}`: {message}");
 
-// File spool shared with ae/ClaudeBridge.jsx. A command is written as
-// <id>.cmd.json (via rename, so AE never sees half a file); AE answers with
-// <id>.res.json and refreshes heartbeat.json about once a second.
+// File spool shared with ae/ClaudeBridge.jsx (After Effects, <root>/.spool) or with the
+// pr/ CEP panel (Premiere Pro, <root>/.spool/pr). A command is written as <id>.cmd.json
+// (via rename, so the host never sees half a file); the host answers with <id>.res.json
+// and refreshes heartbeat.json about once a second.
 internal sealed class Bridge
 {
     public string Root { get; }
     public string Spool { get; }
+    public string HostName { get; }
+    readonly string _startHint;
     long _seq;
 
-    public Bridge(string root)
+    public Bridge(string root, bool premiere = false)
     {
         Root = root;
-        Spool = Path.Combine(root, ".spool");
+        Spool = premiere ? Path.Combine(root, ".spool", "pr") : Path.Combine(root, ".spool");
+        HostName = premiere ? "Premiere Pro" : "After Effects";
+        _startHint = premiere
+            ? "Ask the user to open Premiere Pro and Window > Extensions > Claude Bridge (see the claude-ae README)."
+            : "Ask the user to open After Effects and Window > Claude Bridge.jsx (see the claude-ae README).";
         Directory.CreateDirectory(Path.Combine(Spool, "frames"));
     }
 
@@ -61,7 +68,7 @@ internal sealed class Bridge
         var hb = Heartbeat();
         var age = AgeSeconds(hb);
         var busy = hb?["busy"]?.GetValue<bool>() == true;
-        // AE pauses scheduled scripts while it is busy or the user drags panels; ride out short gaps.
+        // The host pauses the bridge while it is busy or the user drags panels; ride out short gaps.
         if (age > 6 && age < 120 && !busy)
         {
             var wait = Stopwatch.StartNew();
@@ -76,8 +83,8 @@ internal sealed class Bridge
         if (age > 6 && !(busy && age < 3600))
         {
             throw new BridgeException(hb == null
-                ? "The After Effects bridge has never run. Ask the user to open After Effects and Window > Claude Bridge.jsx (see the claude-ae README)."
-                : $"The After Effects bridge is not responding (last heartbeat {age:0}s ago). Ask the user to check that After Effects is open, the Claude Bridge panel says Running, and no dialog is open.");
+                ? $"The {HostName} bridge has never run. {_startHint}"
+                : $"The {HostName} bridge is not responding (last heartbeat {age:0}s ago). Ask the user to check that {HostName} is open, the Claude Bridge panel says Running, and no dialog is open.");
         }
 
         var id = $"{DateTime.Now:yyyyMMdd-HHmmss-fff}-{Interlocked.Increment(ref _seq):D5}";
@@ -94,21 +101,21 @@ internal sealed class Bridge
             if (sw.Elapsed > timeout)
             {
                 if (TryDelete(cmdPath))
-                    throw new BridgeException($"After Effects never picked up `{op}` within {timeout.TotalSeconds:0}s, so it was cancelled. Is the Claude Bridge panel running and AE free of dialogs?");
-                throw new BridgeException($"After Effects is still running `{op}` after {timeout.TotalSeconds:0}s; its result will be discarded.");
+                    throw new BridgeException($"{HostName} never picked up `{op}` within {timeout.TotalSeconds:0}s, so it was cancelled. Is the Claude Bridge panel running and {HostName} free of dialogs?");
+                throw new BridgeException($"{HostName} is still running `{op}` after {timeout.TotalSeconds:0}s; its result will be discarded.");
             }
             await Task.Delay(30);
         }
 
         var text = await ReadWithRetry(resPath);
         TryDelete(resPath);
-        var res = JsonNode.Parse(text) as JsonObject ?? throw new BridgeException("Malformed response from After Effects");
+        var res = JsonNode.Parse(text) as JsonObject ?? throw new BridgeException($"Malformed response from {HostName}");
         if (res["ok"]?.GetValue<bool>() != true)
-            throw new AeException(op, res["error"]?.GetValue<string>() ?? "unknown error");
+            throw new HostException(HostName, op, res["error"]?.GetValue<string>() ?? "unknown error");
         return res["result"];
     }
 
-    // saveFrameToPng may finish writing after the command returns, so wait for a complete PNG.
+    // Frame exports may finish writing after the command returns, so wait for a complete PNG.
     public static async Task WaitForPng(string path, TimeSpan timeout)
     {
         var sw = Stopwatch.StartNew();
@@ -129,7 +136,7 @@ internal sealed class Bridge
             catch (IOException)
             {
             }
-            if (sw.Elapsed > timeout) throw new BridgeException($"After Effects did not finish writing {path}");
+            if (sw.Elapsed > timeout) throw new BridgeException($"The frame {path} was never finished");
             await Task.Delay(50);
         }
     }

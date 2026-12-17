@@ -4,29 +4,33 @@ using System.Text.Json.Nodes;
 
 namespace ClaudeAE;
 
-internal sealed record Tool(string Name, string Description, JsonObject InputSchema, Func<JsonObject, Task<JsonArray>> Run, bool Mutates);
+internal sealed record Tool(string Name, string Description, JsonObject InputSchema, Func<JsonObject, Task<JsonArray>> Run, bool Mutates, Bridge Target);
 
 internal sealed record RenderedFrame(string Path, double Time, int Index);
 
-internal sealed class Tools
+internal sealed partial class Tools
 {
     static readonly JsonSerializerOptions Out = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     static readonly TimeSpan Normal = TimeSpan.FromSeconds(60);
 
     readonly Bridge _bridge;
+    readonly Bridge? _pr;
     readonly Style _style;
     readonly Dictionary<string, Tool> _tools = new();
     readonly SemaphoreSlim _backupLock = new(1, 1);
-    bool _backedUp;
+    readonly HashSet<Bridge> _backedUp = new();
 
-    // One backup per MCP session; the one-shot CLI turns this off so each call does not copy the project.
+    // One backup per host per MCP session; the one-shot CLI turns this off so each call does not copy the project.
     public bool Backups { get; init; } = true;
 
-    public Tools(Bridge bridge, Style style)
+    // `premiere` adds the pr_* tools, answered by the Premiere Pro panel.
+    public Tools(Bridge bridge, Style style, Bridge? premiere = null)
     {
         _bridge = bridge;
+        _pr = premiere;
         _style = style;
         Register();
+        if (_pr != null) RegisterPremiere();
     }
 
     public JsonArray List() => new(_tools.Values.Select(t => (JsonNode)new JsonObject
@@ -43,12 +47,12 @@ internal sealed class Tools
         if (!_tools.TryGetValue(name, out var tool)) return Failure($"Unknown tool: {name}");
         try
         {
-            var note = tool.Mutates && Backups ? await BackupOnce() : null;
+            var note = tool.Mutates && Backups ? await BackupOnce(tool.Target) : null;
             var content = await tool.Run(args);
             if (note != null) content.Add(Text(note));
             return new JsonObject { ["content"] = content };
         }
-        catch (Exception e) when (e is BridgeException or AeException)
+        catch (Exception e) when (e is BridgeException or HostException)
         {
             return Failure(e.Message);
         }
@@ -704,7 +708,7 @@ internal sealed class Tools
     {
         var list = r?["frames"]?.AsArray().Select(f => new RenderedFrame(
             f!["path"]!.GetValue<string>(), f["t"]!.GetValue<double>(), f["frame"]!.GetValue<int>())).ToList() ?? new();
-        if (list.Count == 0) throw new BridgeException("After Effects rendered no frames");
+        if (list.Count == 0) throw new BridgeException("No frames were rendered");
         foreach (var f in list) await Bridge.WaitForPng(f.Path, TimeSpan.FromSeconds(90));
         return list;
     }
@@ -714,22 +718,22 @@ internal sealed class Tools
         foreach (var f in frames) Bridge.TryDelete(f.Path);
     }
 
-    async Task<string?> BackupOnce()
+    async Task<string?> BackupOnce(Bridge host)
     {
-        if (_backedUp) return null;
+        if (_backedUp.Contains(host)) return null;
         await _backupLock.WaitAsync();
         try
         {
-            if (_backedUp) return null;
-            var hb = _bridge.Heartbeat();
+            if (_backedUp.Contains(host)) return null;
+            var hb = host.Heartbeat();
             if (!Bridge.IsAlive(hb)) return null; // the call itself will report the bridge state
-            _backedUp = true;
+            _backedUp.Add(host);
             var proj = hb!["project"]?.GetValue<string>();
             if (string.IsNullOrEmpty(proj) || !File.Exists(proj))
-                return "Note: this project has never been saved, so no backup was made. Suggest ae_save before big changes.";
+                return $"Note: this project has never been saved, so no backup was made. Suggest {(host == _pr ? "pr_save" : "ae_save")} before big changes.";
             var dir = Path.Combine(Path.GetDirectoryName(proj)!, "claude-backups");
             Directory.CreateDirectory(dir);
-            var dest = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(proj)}.{DateTime.Now:yyyyMMdd-HHmmss}.aep");
+            var dest = Path.Combine(dir, $"{Path.GetFileNameWithoutExtension(proj)}.{DateTime.Now:yyyyMMdd-HHmmss}{Path.GetExtension(proj)}");
             File.Copy(proj, dest);
             return $"Backed up the last saved project to {dest} before the first change of this session.";
         }
@@ -742,7 +746,7 @@ internal sealed class Tools
     // --------------------------------------------------------------- helpers
 
     void Add(string name, string description, JsonObject schema, Func<JsonObject, Task<JsonArray>> run, bool mutates = false) =>
-        _tools[name] = new Tool(name, description, schema, run, mutates);
+        _tools[name] = new Tool(name, description, schema, run, mutates, _bridge);
 
     static string Tag() => $"f{DateTime.Now:HHmmssfff}{Random.Shared.Next(1000):D3}";
 
